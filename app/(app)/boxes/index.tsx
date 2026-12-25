@@ -1,279 +1,95 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  FlatList,
-  TouchableOpacity,
-  SafeAreaView,
-  RefreshControl,
-  ScrollView,
-} from 'react-native';
-import { FAB } from 'react-native-paper';
-import { router } from 'expo-router';
-import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { FlatList, StyleSheet, View } from 'react-native';
+import { FAB, Searchbar, Text } from 'react-native-paper';
+import { useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { StashTagHeader } from '../../../src/components/ui/StashTagHeader';
 import { OfflineBanner } from '../../../src/components/ui/OfflineBanner';
 import { BoxCard } from '../../../src/components/ui/BoxCard';
-import { AdBanner } from '../../../src/components/ui/AdBanner';
-import { TagChip } from '../../../src/components/ui/TagChip';
-import { useAuth } from '../../../src/contexts/AuthContext';
 import { useHousehold } from '../../../src/contexts/HouseholdContext';
-import { useNetworkStatus } from '../../../src/hooks/useNetworkStatus';
 import { supabase } from '../../../src/lib/supabase';
-import { saveBoxes, getBoxes } from '../../../src/lib/storage';
+import { getBoxes, saveBoxes } from '../../../src/lib/storage';
 import { Box } from '../../../src/types';
 
-type ViewMode = 'grid' | 'list';
-
-export default function BoxesScreen(): JSX.Element {
-  const { profile } = useAuth();
-  const { currentHousehold, userRole } = useHousehold();
-  const { isOnline } = useNetworkStatus();
-
+export default function Boxes(): JSX.Element {
+  const router = useRouter();
+  const { currentHousehold } = useHousehold();
   const [boxes, setBoxes] = useState<Box[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>('grid');
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const [selectedLocation, setSelectedLocation] = useState<string | null>(null);
-
-  // Derived filter options
-  const allTags = Array.from(new Set(boxes.flatMap((b) => b.tags)));
-  const allLocations = Array.from(
-    new Set(boxes.map((b) => b.location).filter((l): l is string => !!l))
-  );
-
-  const filteredBoxes = boxes.filter((b) => {
-    if (selectedTag && !b.tags.includes(selectedTag)) return false;
-    if (selectedLocation && b.location !== selectedLocation) return false;
-    return true;
-  });
+  const [query, setQuery] = useState('');
+  const [loading, setLoading] = useState(false);
 
   const fetchBoxes = useCallback(async () => {
     if (!currentHousehold) return;
-    setIsLoading(true);
+    setLoading(true);
+    const cached = await getBoxes(currentHousehold.id);
+    if (cached) setBoxes(cached);
     try {
-      if (isOnline) {
-        const { data, error } = await supabase
-          .from('boxes')
-          .select('*')
-          .eq('household_id', currentHousehold.id)
-          .eq('is_archived', false)
-          .order('updated_at', { ascending: false });
-        if (error) throw error;
-        const list = (data ?? []) as Box[];
-        setBoxes(list);
-        await saveBoxes(currentHousehold.id, list);
-      } else {
-        const cached = await getBoxes(currentHousehold.id);
-        if (cached) setBoxes(cached);
+      const { data, error } = await supabase
+        .from('boxes')
+        .select('*')
+        .eq('household_id', currentHousehold.id)
+        .eq('is_archived', false)
+        .order('name');
+      if (!error && data) {
+        setBoxes(data as Box[]);
+        await saveBoxes(currentHousehold.id, data as Box[]);
       }
-    } catch (err) {
-      console.error('[Boxes] fetchBoxes:', err);
-      const cached = await getBoxes(currentHousehold?.id ?? '');
-      if (cached) setBoxes(cached);
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
-  }, [currentHousehold, isOnline]);
+  }, [currentHousehold]);
 
-  useEffect(() => {
-    fetchBoxes();
-  }, [fetchBoxes]);
+  useEffect(() => { fetchBoxes(); }, [fetchBoxes]);
 
-  const canEdit = userRole === 'head' || userRole === 'editor';
-  const numColumns = viewMode === 'grid' ? 2 : 1;
+  const filtered = boxes.filter((b) => {
+    if (!query) return true;
+    const q = query.toLowerCase();
+    return b.name.toLowerCase().includes(q)
+      || (b.description ?? '').toLowerCase().includes(q)
+      || (b.location ?? '').toLowerCase().includes(q)
+      || b.tags.some((t) => t.toLowerCase().includes(q));
+  });
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <StashTagHeader />
+    <SafeAreaView style={styles.safe} edges={['top']}>
+      <StashTagHeader title="Boxes" />
       <OfflineBanner />
-
-      {/* Toolbar */}
-      <View style={styles.toolbar}>
-        <Text style={styles.toolbarTitle}>
-          {filteredBoxes.length} {filteredBoxes.length === 1 ? 'Box' : 'Boxes'}
-        </Text>
-        <TouchableOpacity
-          style={styles.viewToggle}
-          onPress={() => setViewMode((m) => (m === 'grid' ? 'list' : 'grid'))}
-        >
-          <MaterialCommunityIcons
-            name={viewMode === 'grid' ? 'view-list' : 'view-grid'}
-            size={22}
-            color="#0F1F3D"
-          />
-        </TouchableOpacity>
-      </View>
-
-      {/* Filter chips */}
-      {(allTags.length > 0 || allLocations.length > 0) && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterBar}
-        >
-          {selectedTag || selectedLocation ? (
-            <TouchableOpacity
-              style={styles.clearFilter}
-              onPress={() => { setSelectedTag(null); setSelectedLocation(null); }}
-            >
-              <MaterialCommunityIcons name="close-circle" size={14} color="#EF4444" />
-              <Text style={styles.clearFilterText}>Clear</Text>
-            </TouchableOpacity>
-          ) : null}
-          {allLocations.map((loc) => (
-            <TouchableOpacity
-              key={`loc:${loc}`}
-              onPress={() => setSelectedLocation(selectedLocation === loc ? null : loc)}
-            >
-              <TagChip
-                label={`📍 ${loc}`}
-                variant={selectedLocation === loc ? 'filled' : 'outlined'}
-              />
-            </TouchableOpacity>
-          ))}
-          {allTags.map((tag) => (
-            <TouchableOpacity
-              key={`tag:${tag}`}
-              onPress={() => setSelectedTag(selectedTag === tag ? null : tag)}
-            >
-              <TagChip
-                label={tag}
-                variant={selectedTag === tag ? 'filled' : 'outlined'}
-              />
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-      )}
-
+      <Searchbar
+        placeholder="Filter boxes..."
+        value={query}
+        onChangeText={setQuery}
+        style={styles.search}
+        inputStyle={{ fontSize: 14 }}
+      />
       <FlatList
-        key={viewMode}
-        data={filteredBoxes}
-        keyExtractor={(item) => item.id}
-        numColumns={numColumns}
-        refreshControl={
-          <RefreshControl refreshing={isLoading} onRefresh={fetchBoxes} tintColor="#F5A623" />
-        }
-        contentContainerStyle={[
-          styles.listContent,
-          filteredBoxes.length === 0 && styles.listContentEmpty,
-        ]}
-        columnWrapperStyle={viewMode === 'grid' ? styles.gridRow : undefined}
+        data={filtered}
+        keyExtractor={(b) => b.id}
         renderItem={({ item }) => (
-          <BoxCard
-            box={item}
-            viewMode={viewMode}
-            onPress={() => router.push(`/(app)/boxes/${item.id}`)}
-          />
+          <BoxCard box={item} onPress={() => router.push(`/(app)/boxes/${item.id}`)} />
         )}
         ListEmptyComponent={
-          !isLoading ? (
-            <View style={styles.empty}>
-              <MaterialCommunityIcons name="package-variant-closed" size={72} color="#E5E7EB" />
-              <Text style={styles.emptyTitle}>No boxes found</Text>
-              <Text style={styles.emptySubtext}>
-                {selectedTag || selectedLocation
-                  ? 'Try removing filters to see all boxes.'
-                  : 'Tap + to create your first box.'}
-              </Text>
-            </View>
-          ) : null
+          <View style={styles.empty}>
+            {!loading && <Text style={styles.emptyText}>{query ? 'No boxes match your search.' : 'No boxes yet.'}</Text>}
+          </View>
         }
-        ListFooterComponent={
-          filteredBoxes.length > 0 ? <AdBanner isPro={profile?.is_pro ?? false} /> : null
-        }
+        contentContainerStyle={{ paddingBottom: 100 }}
+        onRefresh={fetchBoxes}
+        refreshing={loading}
       />
-
-      {canEdit && (
-        <FAB
-          icon="plus"
-          style={styles.fab}
-          color="#FFFFFF"
-          onPress={() => router.push('/(app)/boxes/create')}
-          customSize={56}
-        />
-      )}
+      <FAB
+        icon="plus"
+        style={styles.fab}
+        onPress={() => router.push('/(app)/boxes/create')}
+        color="#fff"
+      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F9FAFB' },
-  toolbar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
-  },
-  toolbarTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#0F1F3D',
-  },
-  viewToggle: {
-    padding: 4,
-  },
-  filterBar: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    flexDirection: 'row',
-    gap: 4,
-  },
-  clearFilter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#EF4444',
-    marginHorizontal: 3,
-    gap: 4,
-  },
-  clearFilterText: {
-    fontSize: 12,
-    color: '#EF4444',
-    fontWeight: '600',
-  },
-  listContent: {
-    padding: 8,
-    paddingBottom: 80,
-  },
-  listContentEmpty: {
-    flex: 1,
-  },
-  gridRow: {
-    justifyContent: 'flex-start',
-  },
-  empty: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 80,
-    paddingHorizontal: 32,
-  },
-  emptyTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#0F1F3D',
-    marginTop: 16,
-    marginBottom: 8,
-  },
-  emptySubtext: {
-    fontSize: 14,
-    color: '#6B7280',
-    textAlign: 'center',
-  },
-  fab: {
-    position: 'absolute',
-    right: 20,
-    bottom: 24,
-    backgroundColor: '#0F1F3D',
-    borderRadius: 28,
-  },
+  safe: { flex: 1, backgroundColor: '#f8f8f8' },
+  search: { margin: 12, borderRadius: 10 },
+  empty: { alignItems: 'center', paddingTop: 60 },
+  emptyText: { color: '#aaa', fontSize: 15, textAlign: 'center' },
+  fab: { position: 'absolute', bottom: 24, right: 24, backgroundColor: '#0F1F3D' },
 });

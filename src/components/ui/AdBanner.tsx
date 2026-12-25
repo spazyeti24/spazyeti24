@@ -1,43 +1,23 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
+import { Text } from 'react-native-paper';
 
-interface AdBannerProps {
-  isPro: boolean;
-}
-
-export function AdBanner({ isPro }: AdBannerProps): JSX.Element | null {
-  if (isPro) return null;
-
+export function AdBanner(): JSX.Element {
   return (
     <View style={styles.container}>
-      <View style={styles.adBox}>
-        <Text style={styles.label}>Advertisement</Text>
-      </View>
+      <Text style={styles.text}>Advertisement</Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    paddingHorizontal: 16,
-    paddingBottom: 12,
-    paddingTop: 4,
-  },
-  adBox: {
-    backgroundColor: '#E5E7EB',
-    borderRadius: 8,
-    height: 60,
+    height: 50,
+    backgroundColor: '#f0f0f0',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#D1D5DB',
-    borderStyle: 'dashed',
+    borderTopWidth: 1,
+    borderTopColor: '#ddd',
   },
-  label: {
-    fontSize: 12,
-    color: '#9CA3AF',
-    fontWeight: '500',
-    letterSpacing: 0.5,
-    textTransform: 'uppercase',
-  },
+  text: { color: '#999', fontSize: 12 },
 });

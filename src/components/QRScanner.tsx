@@ -1,287 +1,100 @@
-import React, { useState, useRef } from 'react';
-import {
-  Modal,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-  StatusBar,
-  Platform,
-} from 'react-native';
-import { CameraView, useCameraPermissions, BarcodeScanningResult } from 'expo-camera';
+import React, { useState } from 'react';
+import { StyleSheet, TouchableOpacity, View } from 'react-native';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import { Text } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
-interface QRScannerProps {
-  visible: boolean;
-  onScan: (value: string) => void;
+interface Props {
+  onScan: (data: string) => void;
   onClose: () => void;
 }
 
-export function QRScanner({ visible, onScan, onClose }: QRScannerProps): JSX.Element {
+export function QRScanner({ onScan, onClose }: Props): JSX.Element {
   const [permission, requestPermission] = useCameraPermissions();
-  const [torchOn, setTorchOn] = useState(false);
-  const scannedRef = useRef(false);
+  const [torch, setTorch] = useState(false);
+  const [scanned, setScanned] = useState(false);
 
-  const handleBarCodeScanned = ({ data }: BarcodeScanningResult) => {
-    if (scannedRef.current) return;
-    scannedRef.current = true;
-    onScan(data);
-  };
-
-  const handleClose = () => {
-    scannedRef.current = false;
-    setTorchOn(false);
-    onClose();
-  };
-
-  if (!visible) return <View />;
-
-  if (!permission) {
+  if (!permission?.granted) {
     return (
-      <Modal visible={visible} animationType="slide" onRequestClose={handleClose}>
-        <View style={styles.permissionContainer}>
-          <Text style={styles.permissionText}>Checking camera permissions...</Text>
-        </View>
-      </Modal>
-    );
-  }
-
-  if (!permission.granted) {
-    return (
-      <Modal visible={visible} animationType="slide" onRequestClose={handleClose}>
-        <View style={styles.permissionContainer}>
-          <MaterialCommunityIcons name="camera-off" size={64} color="#9CA3AF" />
-          <Text style={styles.permissionTitle}>Camera Permission Required</Text>
-          <Text style={styles.permissionText}>
-            StashTag needs camera access to scan QR codes on your boxes.
-          </Text>
-          <TouchableOpacity style={styles.permissionButton} onPress={requestPermission}>
-            <Text style={styles.permissionButtonText}>Grant Permission</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.cancelButton} onPress={handleClose}>
-            <Text style={styles.cancelButtonText}>Cancel</Text>
-          </TouchableOpacity>
-        </View>
-      </Modal>
+      <View style={styles.permContainer}>
+        <MaterialCommunityIcons name="camera-off" size={48} color="#666" />
+        <Text style={styles.permText}>Camera permission required</Text>
+        <TouchableOpacity style={styles.permBtn} onPress={requestPermission}>
+          <Text style={{ color: '#fff', fontWeight: '600' }}>Grant Permission</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={onClose} style={{ marginTop: 12 }}>
+          <Text style={{ color: '#F5A623' }}>Cancel</Text>
+        </TouchableOpacity>
+      </View>
     );
   }
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={handleClose}>
-      <StatusBar barStyle="light-content" />
-      <View style={styles.container}>
-        <CameraView
-          style={StyleSheet.absoluteFillObject}
-          facing="back"
-          enableTorch={torchOn}
-          barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-          onBarcodeScanned={handleBarCodeScanned}
-        />
-
-        {/* Dark overlay with square cutout */}
-        <View style={styles.overlay}>
-          <View style={styles.overlayTop} />
-          <View style={styles.overlayMiddle}>
-            <View style={styles.overlaySide} />
-            <View style={styles.reticle}>
-              {/* Corner markers */}
-              <View style={[styles.corner, styles.cornerTL]} />
-              <View style={[styles.corner, styles.cornerTR]} />
-              <View style={[styles.corner, styles.cornerBL]} />
-              <View style={[styles.corner, styles.cornerBR]} />
-            </View>
-            <View style={styles.overlaySide} />
+    <View style={styles.container}>
+      <CameraView
+        style={StyleSheet.absoluteFill}
+        facing="back"
+        enableTorch={torch}
+        barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+        onBarcodeScanned={
+          scanned
+            ? undefined
+            : ({ data }) => {
+                setScanned(true);
+                onScan(data);
+              }
+        }
+      />
+      <View style={styles.overlay}>
+        <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
+          <MaterialCommunityIcons name="close" size={28} color="#fff" />
+        </TouchableOpacity>
+        <View style={styles.reticleContainer}>
+          <View style={styles.reticle}>
+            <View style={[styles.corner, styles.tl]} />
+            <View style={[styles.corner, styles.tr]} />
+            <View style={[styles.corner, styles.bl]} />
+            <View style={[styles.corner, styles.br]} />
           </View>
-          <View style={styles.overlayBottom} />
+          <Text style={styles.hint}>Point at a StashTag QR code</Text>
         </View>
-
-        {/* Header */}
-        <View style={styles.header}>
-          <TouchableOpacity style={styles.closeButton} onPress={handleClose}>
-            <MaterialCommunityIcons name="close" size={24} color="#FFFFFF" />
-          </TouchableOpacity>
-          <Text style={styles.headerTitle}>Scan QR Code</Text>
-          <TouchableOpacity
-            style={[styles.torchButton, torchOn && styles.torchButtonActive]}
-            onPress={() => setTorchOn((v) => !v)}
-          >
-            <MaterialCommunityIcons
-              name={torchOn ? 'flashlight' : 'flashlight-off'}
-              size={24}
-              color="#FFFFFF"
-            />
-          </TouchableOpacity>
-        </View>
-
-        {/* Hint text */}
-        <View style={styles.hintContainer}>
-          <Text style={styles.hintText}>Point your camera at a StashTag QR code</Text>
-        </View>
+        <TouchableOpacity style={styles.torchBtn} onPress={() => setTorch((v) => !v)}>
+          <MaterialCommunityIcons
+            name={torch ? 'flashlight-off' : 'flashlight'}
+            size={28}
+            color={torch ? '#F5A623' : '#fff'}
+          />
+        </TouchableOpacity>
       </View>
-    </Modal>
+    </View>
   );
 }
 
-const RETICLE_SIZE = 240;
-const CORNER_SIZE = 24;
-const CORNER_THICKNESS = 4;
+const CORNER = 24;
+const BORDER = 3;
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#000',
-  },
-  header: {
-    position: 'absolute',
-    top: Platform.OS === 'ios' ? 50 : StatusBar.currentHeight ?? 24,
-    left: 0,
-    right: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    zIndex: 10,
-  },
-  headerTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  closeButton: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    borderRadius: 22,
-  },
-  torchButton: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    borderRadius: 22,
-  },
-  torchButtonActive: {
-    backgroundColor: '#F5A623',
-  },
-  overlay: {
-    ...StyleSheet.absoluteFillObject,
-  },
-  overlayTop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-  },
-  overlayMiddle: {
-    flexDirection: 'row',
-    height: RETICLE_SIZE,
-  },
-  overlaySide: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-  },
+  container: { flex: 1, backgroundColor: '#000' },
+  overlay: { flex: 1, justifyContent: 'space-between', padding: 24 },
+  closeBtn: { alignSelf: 'flex-end', padding: 8 },
+  torchBtn: { alignSelf: 'center', padding: 8, marginBottom: 24 },
+  reticleContainer: { alignItems: 'center' },
   reticle: {
-    width: RETICLE_SIZE,
-    height: RETICLE_SIZE,
+    width: 220,
+    height: 220,
     position: 'relative',
   },
-  overlayBottom: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-  },
-  corner: {
-    position: 'absolute',
-    width: CORNER_SIZE,
-    height: CORNER_SIZE,
-    borderColor: '#F5A623',
-  },
-  cornerTL: {
-    top: 0,
-    left: 0,
-    borderTopWidth: CORNER_THICKNESS,
-    borderLeftWidth: CORNER_THICKNESS,
-    borderTopLeftRadius: 4,
-  },
-  cornerTR: {
-    top: 0,
-    right: 0,
-    borderTopWidth: CORNER_THICKNESS,
-    borderRightWidth: CORNER_THICKNESS,
-    borderTopRightRadius: 4,
-  },
-  cornerBL: {
-    bottom: 0,
-    left: 0,
-    borderBottomWidth: CORNER_THICKNESS,
-    borderLeftWidth: CORNER_THICKNESS,
-    borderBottomLeftRadius: 4,
-  },
-  cornerBR: {
-    bottom: 0,
-    right: 0,
-    borderBottomWidth: CORNER_THICKNESS,
-    borderRightWidth: CORNER_THICKNESS,
-    borderBottomRightRadius: 4,
-  },
-  hintContainer: {
-    position: 'absolute',
-    bottom: 80,
-    left: 0,
-    right: 0,
-    alignItems: 'center',
-  },
-  hintText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 20,
-  },
-  permissionContainer: {
-    flex: 1,
+  hint: { color: '#fff', marginTop: 16, fontSize: 14, opacity: 0.9, textAlign: 'center' },
+  corner: { position: 'absolute', width: CORNER, height: CORNER, borderColor: '#F5A623' },
+  tl: { top: 0, left: 0, borderTopWidth: BORDER, borderLeftWidth: BORDER },
+  tr: { top: 0, right: 0, borderTopWidth: BORDER, borderRightWidth: BORDER },
+  bl: { bottom: 0, left: 0, borderBottomWidth: BORDER, borderLeftWidth: BORDER },
+  br: { bottom: 0, right: 0, borderBottomWidth: BORDER, borderRightWidth: BORDER },
+  permContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 12 },
+  permText: { textAlign: 'center', color: '#444', marginVertical: 8 },
+  permBtn: {
     backgroundColor: '#0F1F3D',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 32,
-  },
-  permissionTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#FFFFFF',
-    marginTop: 20,
-    marginBottom: 12,
-    textAlign: 'center',
-  },
-  permissionText: {
-    fontSize: 15,
-    color: '#9CA3AF',
-    textAlign: 'center',
-    lineHeight: 22,
-    marginBottom: 32,
-  },
-  permissionButton: {
-    backgroundColor: '#F5A623',
-    paddingHorizontal: 32,
-    paddingVertical: 14,
-    borderRadius: 12,
-    marginBottom: 16,
-    width: '100%',
-    alignItems: 'center',
-  },
-  permissionButtonText: {
-    color: '#0F1F3D',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  cancelButton: {
-    paddingVertical: 14,
-    width: '100%',
-    alignItems: 'center',
-  },
-  cancelButtonText: {
-    color: '#9CA3AF',
-    fontSize: 15,
+    paddingVertical: 12, paddingHorizontal: 24,
+    borderRadius: 8,
   },
 });

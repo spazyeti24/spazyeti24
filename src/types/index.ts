@@ -1,7 +1,3 @@
-// ============================================================
-// StashTag Type Definitions
-// ============================================================
-
 export type UserRole = 'head' | 'editor' | 'viewer';
 export type MemberStatus = 'active' | 'pending' | 'removed';
 
@@ -33,7 +29,6 @@ export interface HouseholdMember {
   joined_at: string | null;
   created_at: string;
   updated_at: string;
-  // Joined fields
   profile?: Profile;
 }
 
@@ -61,26 +56,13 @@ export interface Tag {
 }
 
 export type SyncOperation = 'create' | 'update' | 'delete';
-export type SyncEntity = 'box' | 'tag';
+export type SyncEntity = 'box';
 
 export interface SyncQueueItem {
   id: string;
   operation: SyncOperation;
   entity: SyncEntity;
-  payload: Box | Tag | { id: string };
+  payload: Box | { id: string };
   created_at: string;
   retries: number;
-}
-
-export interface CreateBoxInput {
-  name: string;
-  description?: string;
-  location?: string;
-  photo_url?: string;
-  tags?: string[];
-  qr_code?: string;
-}
-
-export interface UpdateBoxInput extends Partial<CreateBoxInput> {
-  is_archived?: boolean;
 }

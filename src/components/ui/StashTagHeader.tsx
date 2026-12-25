@@ -1,45 +1,34 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import { HouseholdSwitcher } from './HouseholdSwitcher';
+import { StyleSheet, View } from 'react-native';
+import { Text } from 'react-native-paper';
 
-interface StashTagHeaderProps {
-  showSwitcher?: boolean;
+interface Props {
+  title?: string;
+  right?: React.ReactNode;
 }
 
-export function StashTagHeader({ showSwitcher = true }: StashTagHeaderProps): JSX.Element {
+export function StashTagHeader({ title = 'StashTag', right }: Props): JSX.Element {
   return (
-    <View style={styles.header}>
-      <View style={styles.logoContainer}>
-        <Text style={styles.logoText}>
-          Stash<Text style={styles.logoAccent}>Tag</Text>
-        </Text>
-      </View>
-      {showSwitcher && <HouseholdSwitcher />}
+    <View style={styles.container}>
+      <Text style={styles.title}>{title}</Text>
+      {right ? <View>{right}</View> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  header: {
-    backgroundColor: '#0F1F3D',
+  container: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingVertical: 12,
-    paddingTop: 16,
+    backgroundColor: '#0F1F3D',
   },
-  logoContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  logoText: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: '#FFFFFF',
+  title: {
+    color: '#fff',
+    fontSize: 20,
+    fontWeight: '700',
     letterSpacing: 0.5,
-  },
-  logoAccent: {
-    color: '#F5A623',
   },
 });

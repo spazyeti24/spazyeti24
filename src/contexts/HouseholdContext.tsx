@@ -12,7 +12,7 @@ interface HouseholdContextValue {
   isLoading: boolean;
   setCurrentHousehold: (h: Household) => void;
   createHousehold: (name: string) => Promise<Household>;
-  updateHousehold: (id: string, updates: Partial<Household>) => Promise<void>;
+  updateHousehold: (id: string, updates: Partial<Pick<Household, 'name'>>) => Promise<void>;
   inviteMember: (email: string, role: UserRole) => Promise<void>;
   removeMember: (memberId: string) => Promise<void>;
   refreshHouseholds: () => Promise<void>;
@@ -20,7 +20,7 @@ interface HouseholdContextValue {
 
 const HouseholdContext = createContext<HouseholdContextValue | undefined>(undefined);
 
-export function HouseholdProvider({ children }: { children: React.ReactNode }) {
+export function HouseholdProvider({ children }: { children: React.ReactNode }): JSX.Element {
   const { user } = useAuth();
   const [households, setHouseholds] = useState<Household[]>([]);
   const [currentHousehold, setCurrentHouseholdState] = useState<Household | null>(null);
@@ -28,10 +28,18 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
   const [userRole, setUserRole] = useState<UserRole | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  const fetchMembers = useCallback(async (householdId: string) => {
+    const { data, error } = await supabase
+      .from('household_members')
+      .select('*, profile:profiles(*)')
+      .eq('household_id', householdId);
+    if (!error) setMembers((data ?? []) as HouseholdMember[]);
+  }, []);
+
   const fetchHouseholds = useCallback(async () => {
     if (!user) { setIsLoading(false); return; }
+    setIsLoading(true);
     try {
-      setIsLoading(true);
       const { data: memberRows, error } = await supabase
         .from('household_members')
         .select('household_id, role, status')
@@ -39,8 +47,13 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
         .eq('status', 'active');
       if (error) throw error;
 
-      const ids = memberRows?.map((r) => r.household_id) ?? [];
-      if (ids.length === 0) { setHouseholds([]); setIsLoading(false); return; }
+      const ids = (memberRows ?? []).map((r) => r.household_id as string);
+      if (ids.length === 0) {
+        setHouseholds([]);
+        setCurrentHouseholdState(null);
+        setIsLoading(false);
+        return;
+      }
 
       const { data: hhs, error: hhErr } = await supabase
         .from('households')
@@ -52,53 +65,38 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
       setHouseholds(list);
 
       const cached = await getCurrentHousehold();
-      const initial = cached && list.find((h) => h.id === cached.id)
-        ? cached
-        : list[0] ?? null;
+      const initial = (cached && list.find((h) => h.id === cached.id)) ? cached : list[0] ?? null;
 
       if (initial) {
         setCurrentHouseholdState(initial);
-        const row = memberRows?.find((r) => r.household_id === initial.id);
+        const row = (memberRows ?? []).find((r) => r.household_id === initial.id);
         setUserRole((row?.role as UserRole) ?? null);
         await fetchMembers(initial.id);
         await saveCurrentHousehold(initial);
       }
-    } catch (err) {
-      console.error('[Household] fetchHouseholds:', err);
+    } catch (e) {
+      console.error('[Household] fetchHouseholds', e);
     } finally {
       setIsLoading(false);
     }
-  }, [user]);
-
-  async function fetchMembers(householdId: string) {
-    try {
-      const { data, error } = await supabase
-        .from('household_members')
-        .select('*, profile:profiles(*)')
-        .eq('household_id', householdId);
-      if (error) throw error;
-      setMembers((data ?? []) as HouseholdMember[]);
-    } catch (err) {
-      console.error('[Household] fetchMembers:', err);
-    }
-  }
+  }, [user, fetchMembers]);
 
   useEffect(() => { fetchHouseholds(); }, [fetchHouseholds]);
 
-  async function setCurrentHousehold(h: Household) {
+  const setCurrentHousehold = useCallback(async (h: Household) => {
     setCurrentHouseholdState(h);
     await saveCurrentHousehold(h);
-    await fetchMembers(h.id);
-    const { data } = await supabase
+    const { data: memberRows } = await supabase
       .from('household_members')
       .select('role')
       .eq('household_id', h.id)
       .eq('user_id', user?.id ?? '')
       .single();
-    setUserRole((data?.role as UserRole) ?? null);
-  }
+    setUserRole((memberRows?.role as UserRole) ?? null);
+    await fetchMembers(h.id);
+  }, [user, fetchMembers]);
 
-  async function createHousehold(name: string): Promise<Household> {
+  const createHousehold = async (name: string): Promise<Household> => {
     if (!user) throw new Error('Not authenticated');
     const { data: hh, error: hhErr } = await supabase
       .from('households')
@@ -106,27 +104,28 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
       .select()
       .single();
     if (hhErr) throw hhErr;
+    const household = hh as Household;
 
-    const { error: memberErr } = await supabase
-      .from('household_members')
-      .insert({ household_id: hh.id, user_id: user.id, role: 'head', status: 'active' });
-    if (memberErr) throw memberErr;
+    await supabase.from('household_members').insert({
+      household_id: household.id,
+      user_id: user.id,
+      role: 'head',
+      status: 'active',
+    });
 
     await fetchHouseholds();
-    return hh as Household;
-  }
+    return household;
+  };
 
-  async function updateHousehold(id: string, updates: Partial<Household>) {
+  const updateHousehold = async (id: string, updates: Partial<Pick<Household, 'name'>>) => {
     const { error } = await supabase.from('households').update(updates).eq('id', id);
     if (error) throw error;
     await fetchHouseholds();
-  }
+  };
 
-  async function inviteMember(email: string, role: UserRole) {
+  const inviteMember = async (email: string, role: UserRole) => {
     if (!currentHousehold) throw new Error('No household selected');
-
-    // Look up whether this email already has a StashTag account
-    const { data: profile } = await supabase
+    const { data: prof } = await supabase
       .from('profiles')
       .select('id')
       .eq('email', email.toLowerCase().trim())
@@ -134,39 +133,36 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
 
     const { error } = await supabase.from('household_members').insert({
       household_id: currentHousehold.id,
-      // null when the person hasn't signed up yet; filled in when they join
-      user_id: profile?.id ?? null,
+      user_id: prof?.id ?? null,
       role,
-      status: profile ? 'active' : 'pending',
+      status: prof ? 'active' : 'pending',
       invited_email: email.toLowerCase().trim(),
       invited_by: user?.id,
     });
     if (error) throw error;
     await fetchMembers(currentHousehold.id);
-  }
+  };
 
-  async function removeMember(memberId: string) {
+  const removeMember = async (memberId: string) => {
     const { error } = await supabase.from('household_members').delete().eq('id', memberId);
     if (error) throw error;
     if (currentHousehold) await fetchMembers(currentHousehold.id);
-  }
+  };
 
   return (
-    <HouseholdContext.Provider
-      value={{
-        households,
-        currentHousehold,
-        members,
-        userRole,
-        isLoading,
-        setCurrentHousehold,
-        createHousehold,
-        updateHousehold,
-        inviteMember,
-        removeMember,
-        refreshHouseholds: fetchHouseholds,
-      }}
-    >
+    <HouseholdContext.Provider value={{
+      households,
+      currentHousehold,
+      members,
+      userRole,
+      isLoading,
+      setCurrentHousehold,
+      createHousehold,
+      updateHousehold,
+      inviteMember,
+      removeMember,
+      refreshHouseholds: fetchHouseholds,
+    }}>
       {children}
     </HouseholdContext.Provider>
   );

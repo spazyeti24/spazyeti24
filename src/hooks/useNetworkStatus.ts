@@ -1,32 +1,15 @@
-import { useState, useEffect } from 'react';
-import NetInfo, { NetInfoState } from '@react-native-community/netinfo';
+import NetInfo from '@react-native-community/netinfo';
+import { useEffect, useState } from 'react';
 
-interface NetworkStatus {
-  isOnline: boolean;
-  isLoading: boolean;
-}
-
-export function useNetworkStatus(): NetworkStatus {
-  const [isOnline, setIsOnline] = useState<boolean>(true);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+export function useNetworkStatus(): { isOnline: boolean } {
+  const [isOnline, setIsOnline] = useState(true);
 
   useEffect(() => {
-    // Fetch initial network state
-    NetInfo.fetch().then((state: NetInfoState) => {
-      setIsOnline(state.isConnected === true && state.isInternetReachable !== false);
-      setIsLoading(false);
+    const unsub = NetInfo.addEventListener((state) => {
+      setIsOnline(state.isConnected ?? true);
     });
-
-    // Subscribe to network state changes
-    const unsubscribe = NetInfo.addEventListener((state: NetInfoState) => {
-      setIsOnline(state.isConnected === true && state.isInternetReachable !== false);
-      setIsLoading(false);
-    });
-
-    return () => {
-      unsubscribe();
-    };
+    return unsub;
   }, []);
 
-  return { isOnline, isLoading };
+  return { isOnline };
 }

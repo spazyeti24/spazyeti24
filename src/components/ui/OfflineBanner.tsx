@@ -1,37 +1,28 @@
-import React, { useEffect, useRef } from 'react';
-import { Animated, StyleSheet, Text } from 'react-native';
+import React from 'react';
+import { StyleSheet, View } from 'react-native';
+import { Text } from 'react-native-paper';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
 
-export function OfflineBanner() {
-  const { isOnline, isLoading } = useNetworkStatus();
-  const translateY = useRef(new Animated.Value(-40)).current;
-
-  useEffect(() => {
-    if (isLoading) return;
-    Animated.timing(translateY, {
-      toValue: isOnline ? -40 : 0,
-      duration: 300,
-      useNativeDriver: true,
-    }).start();
-  }, [isOnline, isLoading]);
-
+export function OfflineBanner(): JSX.Element | null {
+  const { isOnline } = useNetworkStatus();
+  if (isOnline) return null;
   return (
-    <Animated.View style={[styles.banner, { transform: [{ translateY }] }]}>
-      <Text style={styles.text}>You're offline — showing cached data</Text>
-    </Animated.View>
+    <View style={styles.banner}>
+      <MaterialCommunityIcons name="wifi-off" size={16} color="#fff" />
+      <Text style={styles.text}>Offline — changes will sync when connected</Text>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   banner: {
-    backgroundColor: '#F5A623',
-    paddingVertical: 8,
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    backgroundColor: '#c0392b',
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    gap: 6,
   },
-  text: {
-    color: '#0F1F3D',
-    fontSize: 13,
-    fontWeight: '600',
-  },
+  text: { color: '#fff', fontSize: 12, flex: 1 },
 });

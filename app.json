@@ -6,7 +6,6 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "userInterfaceStyle": "light",
     "splash": {
       "image": "./assets/images/splash.png",
       "resizeMode": "contain",
@@ -24,9 +23,7 @@
       "package": "com.stashtag.app"
     },
     "web": {
-      "bundler": "metro",
-      "output": "static",
-      "favicon": "./assets/images/icon.png"
+      "bundler": "metro"
     },
     "plugins": [
       "expo-router",
@@ -34,13 +31,13 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow StashTag to access your camera to scan QR codes and take box photos."
+          "cameraPermission": "Allow StashTag to access your camera to scan QR codes."
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow StashTag to access your photos to add images to your boxes."
+          "photosPermission": "Allow StashTag to access your photos."
         }
       ]
     ],
