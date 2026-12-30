@@ -1,5 +1,7 @@
 // The Trainer phone app: quick check-ins, notifications, and what Claude reads and writes.
 // Everything here runs after worker.js has checked the owner's Cloudflare Access sign-in.
+import { YEAR_APP, YEAR_CSS, YEAR_HTML, history, recentDays, saveWorkouts, setDay, year } from "./year.js";
+
 const enc = new TextEncoder();
 const b64url = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const PUSH_HOSTS = /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[\w.-]+\.push\.apple\.com|[\w.-]+\.notify\.windows\.com)$/;
@@ -56,13 +58,15 @@ export async function notify(env, note) {
 const localNow = (tz) => Date.parse(new Date().toLocaleString("sv-SE", { timeZone: tz }).replace(" ", "T") + "Z");
 
 export async function lookForWorkout(env, garmin) {
-  const rows = (await garmin(env, "/activitylist-service/activities/search/activities", { start: 0, limit: 1, excludeChildren: true, sortOrder: "desc" })) || [];
+  const rows = (await garmin(env, "/activitylist-service/activities/search/activities", { start: 0, limit: 30, excludeChildren: true, sortOrder: "desc" })) || [];
   const a = rows[0];
   if (!a) return;
+  const minutes = (x) => Math.round((x.duration || 0) / 60);
+  await saveWorkouts(env, rows.map((x) => ({ id: x.activityId, name: x.activityName, start: x.startTimeLocal, minutes: minutes(x) })));
   const last = await get(env, "workout");
   if (last && last.id === a.activityId) return;
   const start = Date.parse(String(a.startTimeLocal).replace(" ", "T") + "Z");
-  const workout = { id: a.activityId, name: a.activityName, type: a.activityType?.typeKey, start: a.startTimeLocal, minutes: Math.round((a.duration || 0) / 60), done: false };
+  const workout = { id: a.activityId, name: a.activityName, type: a.activityType?.typeKey, start: a.startTimeLocal, minutes: minutes(a), done: false };
   await put(env, "workout", workout);
   const age = localNow(env.TIMEZONE) - start - (a.duration || 0) * 1000;
   // Nothing on the very first look, or for something that synced hours later.
@@ -76,7 +80,7 @@ const TEXT = (v) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 500) 
 const PAIN = ["Shoulder", "Elbow", "Wrist", "Back", "Hip", "Knee", "Ankle", "Other"];
 const FIELDS = {
   workout: { effort: NUM(10), pain: (v) => (Array.isArray(v) ? PAIN.filter((p) => v.includes(p)) : undefined), note: TEXT },
-  morning: { energy: NUM(5), soreness: NUM(5), work: ONE(["Off", "Short shift", "Long shift", "Not sure"]), note: TEXT },
+  morning: { energy: NUM(5), soreness: NUM(5), work: ONE(["Desk", "Server", "Both", "Neither"]), note: TEXT },
 };
 
 const json = (data, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -84,9 +88,11 @@ const json = (data, status = 200) => Response.json(data, { status, headers: { "C
 async function api(request, env, url) {
   if (request.method === "GET") {
     if (url.pathname === "/api/state") {
-      const [workout, message, checkins, keys] = await Promise.all([get(env, "workout"), get(env, "message"), recent(env, 6), vapid(env)]);
-      return json({ workout, message, checkins, key: keys.pub });
+      const [workout, message, keys] = await Promise.all([get(env, "workout"), get(env, "message"), vapid(env)]);
+      return json({ workout, message, key: keys.pub });
     }
+    if (url.pathname === "/api/year") return json(await year(env, url.searchParams.get("y")));
+    if (url.pathname === "/api/history") return json(await history(env, url.searchParams.get("m")));
     if (url.pathname === "/api/note") return json((await get(env, "note")) || {});
     return json({ error: "Not found" }, 404);
   }
@@ -107,6 +113,10 @@ async function api(request, env, url) {
     await env.DB.prepare("INSERT INTO checkins (at, data) VALUES (?, ?)").bind(new Date().toISOString(), JSON.stringify(data)).run();
     return json({ ok: true });
   }
+  if (url.pathname === "/api/day") {
+    const problem = await setDay(env, body);
+    return problem ? json({ error: problem }, 400) : json({ ok: true });
+  }
   if (url.pathname === "/api/devices") {
     let host = "";
     try { const e = new URL(body.endpoint); if (e.protocol === "https:" && !e.port) host = e.hostname; } catch {}
@@ -123,7 +133,7 @@ async function api(request, env, url) {
 const t = (name, description, properties, required, readOnlyHint) => ({ name, description, inputSchema: { type: "object", properties, required, additionalProperties: false }, annotations: { readOnlyHint, destructiveHint: false, idempotentHint: true, openWorldHint: false } });
 const s = (description, maxLength) => ({ type: "string", description, maxLength });
 export const TRAINER_TOOLS = [
-  t("trainer_read", "Read this first in any training chat: the owner's trainer file (goals, rules, current plan) and their latest phone check-ins (effort, pain, energy, soreness, work, notes).", { checkins: { type: "integer", minimum: 1, maximum: 60, description: "How many. Default 10" } }, [], true),
+  t("trainer_read", "Read this first in any training chat: the owner's trainer file (goals, rules, current plan) and their latest phone check-ins (effort, pain, energy, soreness, work, notes), and how recent days felt overall.", { checkins: { type: "integer", minimum: 1, maximum: 60, description: "How many. Default 10" } }, [], true),
   t("trainer_save_file", "Replace the trainer file. Send the whole file, short and current; the version before is kept. Save only what the owner said or agreed to.", { text: s("The full file, in Markdown", MAX_FILE) }, ["text"], false),
   t("trainer_message", "Show a short message in the owner's Trainer app and notify their phone, e.g. today's plan or next targets.", { title: s("A few words", 60), text: s("The message, plain text", 1500) }, ["title", "text"], false),
 ];
@@ -131,8 +141,8 @@ export const TRAINER_TOOLS = [
 export async function trainerTool(env, name, args) {
   if (name === "trainer_read") {
     const n = Number.isInteger(args.checkins) ? Math.min(60, Math.max(1, args.checkins)) : 10;
-    const [file, checkins, message] = await Promise.all([get(env, "file"), recent(env, n), get(env, "message")]);
-    return { file: file?.text ?? "No trainer file yet.", fileSaved: file?.at, checkins, lastMessage: message };
+    const [file, checkins, message, days] = await Promise.all([get(env, "file"), recent(env, n), get(env, "message"), recentDays(env)]);
+    return { file: file?.text ?? "No trainer file yet.", fileSaved: file?.at, checkins, days, lastMessage: message };
   }
   if (name === "trainer_save_file") {
     if (typeof args.text !== "string" || !args.text.trim() || args.text.length > MAX_FILE) return { error: "Send between 1 and " + MAX_FILE + " characters." };
@@ -191,11 +201,14 @@ textarea{width:100%;font:inherit;color:inherit;background:transparent;border:1.5
 .bar{position:fixed;inset:auto 0 0;padding:10px 14px calc(12px + env(safe-area-inset-bottom));background:var(--bg);display:grid;gap:8px}
 .bar>*{width:100%;max-width:32rem;margin-inline:auto}a.big{display:grid;place-items:center;text-decoration:none}
 #said{text-align:center}ul{list-style:none;margin:0;padding:0}li{padding:9px 0;border-top:1px solid color-mix(in srgb,var(--line) 45%,transparent)}li:first-child{border:0;padding-top:0}
-</style></head><body>
+${YEAR_CSS}</style></head><body>
+<header><button id="menu" aria-label="Menu" aria-haspopup="dialog">☰</button><h1 id="where">Check in</h1></header>
+<dialog id="side" aria-label="Menu"><a href="#checkin">Check in</a><a href="#year">Year in color</a><a href="#history">History</a></dialog>
+${YEAR_HTML}<div id="checkin">
 <div id="message" class="card" hidden><h2></h2><p></p></div>
 <div class="tabs"><button data-tab="workout" aria-pressed="false">After workout</button><button data-tab="morning" aria-pressed="false">Morning</button></div>
 <form id="workout" hidden>
-<div class="card"><h1 id="name">Your workout</h1><p class="soft" id="when"></p></div>
+<div class="card"><h2 id="name">Your workout</h2><p class="soft" id="when"></p></div>
 <section><h2>How hard was it?</h2><div class="g5" data-one="effort" data-numbers="10"></div><div class="ends soft"><span>Very easy</span><span>All out</span></div></section>
 <section><h2>Any pain? <span class="soft">Skip if none</span></h2><div class="g4" data-many="pain" data-values="${PAIN.join("|")}"></div></section>
 <section><h2>Anything to add?</h2><textarea name="note" maxlength="500" aria-label="Note about the workout" placeholder="Rows felt easy, skipped the last set…"></textarea></section>
@@ -203,12 +216,12 @@ textarea{width:100%;font:inherit;color:inherit;background:transparent;border:1.5
 <form id="morning" hidden>
 <section><h2>Energy</h2><div class="g5" data-one="energy" data-numbers="5"></div><div class="ends soft"><span>Drained</span><span>Great</span></div></section>
 <section><h2>Soreness</h2><div class="g5" data-one="soreness" data-numbers="5"></div><div class="ends soft"><span>None</span><span>Very sore</span></div></section>
-<section><h2>Work today</h2><div class="g2" data-one="work" data-values="Off|Short shift|Long shift|Not sure"></div></section>
+<section><h2>Work today</h2><div class="g2" data-one="work" data-values="Desk|Server|Both|Neither"></div></section>
 <section><h2>Anything to add?</h2><textarea name="note" maxlength="500" aria-label="Note about this morning" placeholder="Slept badly, knee feels stiff…"></textarea></section>
 </form>
 <div class="card" id="push" hidden><h2>Get a nudge after workouts</h2><p class="soft" id="pushsaid">Trainer can notify this phone when Garmin has your workout.</p><p><button id="pushon">Turn on notifications</button></p></div>
-<section id="log" hidden><h2>Recent check-ins</h2><ul></ul></section>
 <div class="bar"><p id="said" role="status" hidden></p><button class="main" id="save">Save</button><a class="big main" id="ask" target="_blank" rel="noopener" hidden>Ask Claude to review it</a></div>
+</div>
 <script src="/app.js" type="module"></script>
 </body></html>`;
 
@@ -255,13 +268,6 @@ function draw() {
   else $("#when").textContent = "Your latest workout shows here once Garmin has it.";
   $("#message").hidden = !m;
   if (m) { $("#message h2").textContent = m.title; $("#message p").textContent = m.text; }
-  $("#log").hidden = !state.checkins.length;
-  $("#log ul").replaceChildren(...state.checkins.map((c) => {
-    const li = document.createElement("li"), when = document.createElement("div");
-    when.className = "soft"; when.textContent = time(c.at) + " · " + (c.workout || (c.kind === "morning" ? "Morning" : "Workout"));
-    li.append(when, [c.effort && "Effort " + c.effort + "/10", c.pain?.length && "Pain: " + c.pain.join(", "), c.energy && "Energy " + c.energy + "/5", c.soreness && "Soreness " + c.soreness + "/5", c.work, c.note].filter(Boolean).join(" · "));
-    return li;
-  }));
 }
 $("#save").onclick = async () => {
   const b = $("#save"), kind = tab;
@@ -294,6 +300,7 @@ $("#pushon").onclick = async () => {
   catch (e) { $("#pushsaid").textContent = e.message; }
   b.disabled = false;
 };
+${YEAR_APP}
 const asked = new URLSearchParams(location.search).get("k");
 show(asked === "workout" || asked === "morning" ? asked : "workout");
 try {

@@ -7,7 +7,7 @@ const TEAM = "https://team.example.com", AUD = "aud1";
 // A stand-in for Cloudflare D1 with the same few calls.
 function database() {
   const db = new DatabaseSync(":memory:");
-  db.exec("CREATE TABLE store (k TEXT PRIMARY KEY, v TEXT NOT NULL); CREATE TABLE checkins (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, data TEXT NOT NULL)");
+  db.exec("CREATE TABLE store (k TEXT PRIMARY KEY, v TEXT NOT NULL); CREATE TABLE checkins (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, data TEXT NOT NULL); CREATE TABLE workouts (id INTEGER PRIMARY KEY, name TEXT, start TEXT NOT NULL, minutes INTEGER); CREATE TABLE days (date TEXT PRIMARY KEY, color INTEGER NOT NULL)");
   return { prepare: (sql) => ({ bind: (...a) => ({ first: async () => db.prepare(sql).get(...a) ?? null, all: async () => ({ results: db.prepare(sql).all(...a) }), run: async () => db.prepare(sql).run(...a) }) }) };
 }
 const env = { APP_URL: "https://x.dev", DB: database(), ACCESS_AUD: AUD, TEAM_DOMAIN: TEAM, TIMEZONE: "America/Denver", GARMIN_API_KEY: "SECRET-KEY" };
@@ -122,10 +122,10 @@ test("other sites can't post with the owner's sign-in", async () => {
 test("check-ins reach Claude, without anything unexpected", async () => {
   await look(activity(7, 5));
   assert.equal((await web("/api/checkin", { kind: "workout", effort: 7, pain: ["Knee", "<b>"], note: " rows easy ", workoutId: 7, extra: 1 })).status, 200);
-  assert.equal((await web("/api/checkin", { kind: "morning", energy: 9, soreness: 2, work: "Off" })).status, 200);
+  assert.equal((await web("/api/checkin", { kind: "morning", energy: 9, soreness: 2, work: "Both" })).status, 200);
   for (const b of [{ kind: "workout" }, { kind: "constructor", effort: 1 }, { kind: "morning", energy: 6 }]) assert.equal((await web("/api/checkin", b)).status, 400);
   const [m, w] = (await read()).checkins;
-  assert.deepEqual([m.soreness, m.work, m.energy], [2, "Off", undefined]);
+  assert.deepEqual([m.soreness, m.work, m.energy], [2, "Both", undefined]);
   assert.deepEqual([w.effort, w.pain, w.note, w.workout, w.activityId, w.extra], [7, ["Knee"], "rows easy", "Back Track", 7, undefined]);
   assert.equal((await (await web("/api/state")).json()).workout.done, true);
 });
@@ -161,4 +161,25 @@ test("Claude can save the trainer file and send a message", async () => {
 test("Garmin's token is reused, never shown", async () => {
   await call("garmin_sleep");
   for (const p of ["/api/state", "/api/note"]) assert.doesNotMatch(await (await web(p)).text(), /garmin_token|"priv"|"d":/);
+});
+test("year in color: real days since January 2027, never the future", async (c) => {
+  c.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-06T05:00:00Z") }); // still Jan 5 in Denver
+  const day = async (date, color) => (await web("/api/day", { date, color })).status;
+  for (const d of ["2026-12-31", "2027-01-06", "2027-02-31", "x", undefined]) assert.equal(await day(d, 3), 400, d);
+  for (const v of [0, 6, "3", undefined]) assert.equal(await day("2027-01-05", v), 400);
+  assert.equal(await day("2027-01-05", 2), 200); assert.equal(await day("2027-01-05", 5), 200); assert.equal(await day("2027-01-04", 1), 200);
+  assert.deepEqual((await read()).days, [{ date: "2027-01-05", felt: "Great" }, { date: "2027-01-04", felt: "Awful" }]);
+  assert.equal(await day("2027-01-04", null), 200);
+  const y = await (await web("/api/year")).json();
+  assert.deepEqual([y.year, y.today, y.days], [2027, "2027-01-05", { "2027-01-05": 5 }]);
+});
+test("history keeps every workout once, by month", async () => {
+  const row = (id, start) => ({ activityId: id, activityName: "W" + id, duration: 600, startTimeLocal: start });
+  await look([row(3, "2026-12-30 07:00:00"), row(2, "2026-12-01 07:00:00"), row(1, "2026-11-30 07:00:00")]);
+  await look([row(4, "2026-12-31 07:00:00"), row(3, "2026-12-30 07:00:00")]);
+  const h = await (await web("/api/history?m=2026-12")).json();
+  assert.deepEqual(h.workouts.map((w) => w.name + w.minutes), ["W210", "W310", "W410"]);
+  assert.equal((await (await web("/api/history?m=2026-11")).json()).workouts.length, 1);
+  assert.equal((await web("/api/history?m=%27--")).status, 200);
+  assert.deepEqual((await (await web("/api/year?y=2026")).json()).workouts.sort(), ["2026-11-30", "2026-12-01", "2026-12-30", "2026-12-31"]);
 });
