@@ -1,6 +1,8 @@
 // Read-only Garmin Personal API connector (MCP) for one person. No dependencies.
 // Cloudflare Access (managed OAuth) signs the owner in; this Worker verifies its JWT.
 // Endpoint details adapted from github.com/barcia/garmin-mcp (MIT, (c) Ivan Barcia).
+import { TRAINER_TOOLS, get, lookForWorkout, put, trainerPage, trainerTool } from "./trainer.js";
+
 const GARMIN = "https://personal.connectapi.garmin.com";
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const MAX_CHARS = 90000;
@@ -47,6 +49,10 @@ async function garminToken(env, force) {
   const key = env.GARMIN_API_KEY;
   if (!key) throw new UserError("GARMIN_API_KEY is not set yet. Add it as a secret on this Worker in the Cloudflare dashboard.");
   if (!force && token.key === key && token.exp > Date.now()) return token.value;
+  if (!force && !token.key) { // a fresh start: use the token saved by an earlier one
+    const saved = await get(env, "garmin_token");
+    if (saved && saved.exp > Date.now()) { token = { key, ...saved }; return saved.value; }
+  }
   const r = await fetch(GARMIN + "/personalapitoken-service/personal-api/personal-api-key/token", {
     method: "POST", headers: { Authorization: "ApiKey " + key, Accept: "*/*" }, signal: AbortSignal.timeout(20000),
   });
@@ -59,6 +65,7 @@ async function garminToken(env, force) {
   let exp = Date.now() + 3600000;
   try { exp = b64json(value.split(".")[1]).exp * 1000 || exp; } catch {}
   token = { key, value, exp: exp - 600000 };
+  await put(env, "garmin_token", { value, exp: token.exp });
   return value;
 }
 
@@ -161,6 +168,18 @@ async function callEndpoint(env, name, args) {
 
 const ACTIVITY_FIELDS = "activityId activityName startTimeLocal distance duration movingDuration elevationGain averageSpeed averageHR maxHR calories activityTrainingLoad aerobicTrainingEffect anaerobicTrainingEffect trainingEffectLabel vO2MaxValue hrTimeInZone_1 hrTimeInZone_2 hrTimeInZone_3 hrTimeInZone_4 hrTimeInZone_5".split(" ");
 
+// The recovery check in a few numbers instead of Garmin's full records.
+const hours = (s) => (s ? Math.round(s / 360) / 10 : undefined);
+const SLIM = {
+  sleep: (x) => ({ date: x.calendarDate, score: x.sleepScores?.overall?.value, hours: hours(x.sleepTimeSeconds), neededHours: x.sleepNeed?.actual && Math.round(x.sleepNeed.actual / 6) / 10, wakeUps: x.awakeCount, stress: x.avgSleepStress, final: /final/.test(x.sleepWindowConfirmationType || "") }),
+  hrv: (x) => { const h = x.hrvSummary || x; return { date: h.calendarDate, lastNight: h.lastNightAvg, weekly: h.weeklyAvg, normalLow: h.baseline?.balancedLow, normalHigh: h.baseline?.balancedUpper, status: h.status }; },
+  today: (x) => ({ bodyBatteryAtWake: x.bodyBatteryAtWakeTime, bodyBatteryNow: x.bodyBatteryMostRecentValue, restingHeartRate: x.restingHeartRate, restingHeartRate7Day: x.lastSevenDaysAvgRestingHeartRate, stress: x.averageStressLevel, steps: x.totalSteps, lastSyncGMT: x.lastSyncTimestampGMT }),
+  previousDays: (x) => ({ date: x.calendarDate, restingHeartRate: x.heartRate?.restingValue, bodyBatteryHigh: x.bodyBattery?.maxValue, bodyBatteryLow: x.bodyBattery?.minValue, stress: x.stress?.avgLevel, steps: x.movement?.steps?.value, vigorousMinutes: x.intensityMinutes?.vigorous }),
+};
+SLIM.previousSleep = (x) => { const { date, score, hours, wakeUps } = SLIM.sleep(x); return { date, score, hours, wakeUps }; };
+SLIM.previousHrv = (x) => ({ date: x.calendarDate, lastNight: x.lastNightAvg });
+const slim = (key, v) => (Array.isArray(v) ? v.map(SLIM[key]) : v && typeof v === "object" ? SLIM[key](v) : v);
+
 async function callTool(env, name, args) {
   if (name === "search_activities") {
     const rows = (await garmin(env, "/activitylist-service/activities/search/activities", {
@@ -172,12 +191,12 @@ async function callTool(env, name, args) {
   if (name === "recovery_check") {
     const date = checkDate(args.date, localToday(env.TIMEZONE)), days = Math.min(28, Math.max(3, args.days ?? 14));
     const range = { startDate: addDays(date, -days), endDate: addDays(date, -1) };
-    const parts = { sleep: ["sleep", { date }], hrv: ["hrv", { date }], today: ["daily_summary", { date }], bodyBattery: ["body_battery", { startDate: addDays(date, -1), endDate: date }],
+    const parts = { sleep: ["sleep", { date }], hrv: ["hrv", { date }], today: ["daily_summary", { date }],
       previousSleep: ["sleep_history", range], previousHrv: ["hrv_history", range], previousDays: ["daily_summaries", range] };
     const out = { date };
     // One part failing (or not synced yet) should not hide the others.
     for (const [key, [endpoint, a]] of Object.entries(parts)) {
-      try { out[key] = (await callEndpoint(env, endpoint, a)) ?? "No data yet: the watch may not have synced."; }
+      try { out[key] = slim(key, await callEndpoint(env, endpoint, a)) ?? "No data yet: the watch may not have synced."; }
       catch (e) { if (!(e instanceof UserError)) throw e; out[key] = "Unavailable: " + e.message; }
     }
     return out;
@@ -203,6 +222,7 @@ async function runTool(env, params) {
   const reply = (text, isError) => ({ content: [{ type: "text", text }], ...(isError && { isError: true }) });
   try {
     const name = String(params?.name || "").replace(/^garmin_/, ""), args = params?.arguments || {};
+    if (name.startsWith("trainer_")) { const r = await trainerTool(env, name, args); return reply(r.error || JSON.stringify(r), !!r.error); }
     const data = await callTool(env, name, args);
     if (data === null || (Array.isArray(data) && !data.length)) return reply("Garmin has no data for this. The watch may not have synced or been worn.");
     const text = JSON.stringify(tidy(data, args.includeSamples === true));
@@ -219,11 +239,11 @@ async function answer(env, m) {
   const ok = (result) => ({ jsonrpc: "2.0", id: m.id, result });
   if (m.method === "initialize") {
     const v = m.params?.protocolVersion;
-    return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "garmin", title: "Garmin", version: "1.0.0" },
-      instructions: "Read-only Garmin data for the owner. Today is " + localToday(env.TIMEZONE) + " (" + env.TIMEZONE + "). Sleep and HRV belong to the wake-up date. Metric units. Not available from Garmin: Training Readiness, training status, or sending workouts." });
+    return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "garmin", title: "Garmin", version: "2.0.0" },
+      instructions: "The owner's Garmin data (read-only) and their Trainer app: call trainer_read first when coaching. Today is " + localToday(env.TIMEZONE) + " (" + env.TIMEZONE + "). Sleep and HRV belong to the wake-up date. Metric units. Not available from Garmin: Training Readiness, training status, or sending workouts." });
   }
   if (m.method === "ping") return ok({});
-  if (m.method === "tools/list") return ok({ tools: TOOLS });
+  if (m.method === "tools/list") return ok({ tools: [...TRAINER_TOOLS, ...TOOLS] });
   if (m.method === "tools/call") return ok(await runTool(env, m.params));
   return { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Method not found" } };
 }
@@ -231,12 +251,18 @@ async function answer(env, m) {
 export default {
   async fetch(request, env) {
     if (!(await signedIn(request, env))) return new Response("Sign in through Cloudflare Access.", { status: 403 });
-    if (new URL(request.url).pathname !== "/mcp") return new Response("Not found", { status: 404 });
+    const url = new URL(request.url);
+    if (url.pathname !== "/mcp") return (await trainerPage(request, env, url)) || new Response("Not found", { status: 404 });
     if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
+    // Browsers can't send this type from another site without asking first, so no other site can use the owner's sign-in.
+    if (!(request.headers.get("Content-Type") || "").toLowerCase().startsWith("application/json")) return new Response(null, { status: 415 });
     let m;
     try { m = await request.json(); } catch { m = null; }
     if (!m || Array.isArray(m) || m.jsonrpc !== "2.0") return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request" } }, { status: 400 });
     if (m.id === undefined || !m.method) return new Response(null, { status: 202 });
     return Response.json(await answer(env, m), { headers: { "Cache-Control": "no-store" } });
+  },
+  async scheduled(event, env) {
+    try { await lookForWorkout(env, garmin); } catch (e) { console.error("workout check failed:", e?.name, e instanceof UserError ? e.message : ""); }
   },
 };
